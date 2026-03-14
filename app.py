@@ -1,17 +1,33 @@
 import streamlit as st
-from openai import OpenAI
+from openai import OpenAI, AsyncOpenAI
 import PyPDF2
 import io
 import os
-import json
+import asyncio
 from audio_recorder_streamlit import audio_recorder
 from dotenv import load_dotenv
-from ddgs import DDGS
 from tavily import TavilyClient
+from pydantic import BaseModel, Field
+from typing import List
 
 load_dotenv("keys.env")
 
 client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
+aclient = AsyncOpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
+
+class InterviewQuestion(BaseModel):
+    question: str
+
+class AgentFeedback(BaseModel):
+    agent_name: str
+    feedback: str
+
+class InterviewEvaluation(BaseModel):
+    hire_decision: str = Field(description="Strictly one of: Strong Hire, Hire, Leaning No Hire, No Hire")
+    executive_summary: str
+    strengths: List[str]
+    areas_for_improvement: List[str]
+    agent_specific_feedback: List[AgentFeedback]
 
 def initialize_state():
     if "phase" not in st.session_state:
@@ -34,6 +50,12 @@ def initialize_state():
         st.session_state.last_audio = None
     if "current_transcript" not in st.session_state:
         st.session_state.current_transcript = None
+    if "interview_type" not in st.session_state:
+        st.session_state.interview_type = "Technical"
+    if "total_questions" not in st.session_state:
+        st.session_state.total_questions = 3
+    if "company_context" not in st.session_state:
+        st.session_state.company_context = ""
 
 def extract_text_from_pdf(uploaded_file):
     reader = PyPDF2.PdfReader(uploaded_file)
@@ -42,129 +64,98 @@ def extract_text_from_pdf(uploaded_file):
         text += page.extract_text() + "\n"
     return text
 
-def get_company_context(company_name: str) -> str:
+def get_company_context_tavily(company_name: str, job_title: str) -> str:
     tavily_client = TavilyClient(api_key=os.environ.get("TAVILY_API_KEY"))
     query = f'"{company_name}" AND ("tech stack" OR "engineering culture" OR "interview process" OR "recent news")'
     
-    response = tavily_client.search(
-        query=query,
-        search_depth="advanced",
-        max_results=10,
-        include_raw_content=False
-    )
-    
-    context = ""
-    target_company = company_name.lower()
-
-    for result in response.get("results", []):
-        text = result.get("content") or result.get("snippet") or ""
+    try:
+        response = tavily_client.search(
+            query=query,
+            search_depth="advanced",
+            max_results=10,
+            include_raw_content=False
+        )
         
-        if text.strip() and text.strip().lower() != "none":
-            if target_company in text.lower():
-                context += f"Source: {result.get('url')}\n"
-                context += f"Content: {text}\n\n"
-            
-    return context if context else "No recent context found."
-
-# def get_company_context(company):
-#     try:
-#         with DDGS() as ddgs:
-#             results = ddgs.text(f"{company} engineering blog recent news tech stack", max_results=3)
-#             context = "\n".join([r['body'] for r in results])
-#         return context
-#     except Exception:
-#         return "No recent context found."
-
-# def generate_questions(company, job_title, interview_type, specific_focus, num_questions, job_responsibilities, resume_text, company_context):
-#     focus_instruction = f"Focus the questions specifically on: {specific_focus}." if specific_focus else ""
-    
-#     prompt = f"""You are an expert technical interviewer for {company}.
-#     The candidate is applying for the {job_title} role.
-
-#     Job Responsibilities:
-#     {job_responsibilities}
-    
-#     Candidate Resume:
-#     {resume_text}
-    
-#     Recent Company Context:
-#     {company_context}
-    
-#     Generate exactly {num_questions} {interview_type} interview questions. Integrate the company context into the questions where applicable.
-#     {focus_instruction}
-    
-#     Output the result strictly as a JSON object with a single key "questions" containing an array of strings."""
-    
-#     print(prompt)
-
-#     response = client.chat.completions.create(
-#         model="gpt-4o",
-#         messages=[{"role": "user", "content": prompt}],
-#         response_format={"type": "json_object"}
-#     )
-    
-#     data = json.loads(response.choices[0].message.content)
-#     return data.get("questions", [])
+        context = ""
+        target_company = company_name.lower()
+        
+        for result in response.get("results", []):
+            text = result.get("content") or result.get("snippet") or ""
+            if text.strip() and text.strip().lower() != "none":
+                if target_company in text.lower():
+                    context += f"Source: {result.get('url')}\n"
+                    context += f"Content: {text}\n\n"
+                
+        return context if context else "No recent context found."
+        
+    except Exception:
+        return "No recent context found."
 
 def generate_initial_question(company, job_title, interview_type, specific_focus, resume_text, company_context):
     focus_instruction = f"Focus the question specifically on: {specific_focus}." if specific_focus else ""
     
-    prompt = f"""You are an expert technical interviewer for {company}.
+    prompt = f"""You are an expert {interview_type} interviewer for {company}.
     The candidate is applying for the {job_title} role.
-    
     Candidate Resume:
     {resume_text}
-    
     Recent Company Context:
     {company_context}
     
     Generate the first {interview_type} interview question. Integrate the company context where applicable.
     {focus_instruction}
     
-    Output the result strictly as a JSON object with a single key "question" containing the string."""
+    CRITICAL FORMATTING RULES:
+    - Output ONLY the exact text of the question to be spoken to the candidate.
+    - DO NOT include prefixes like "Interviewer:", "Question 1:", or conversational filler.
+    - DO NOT instruct the candidate on how to format their answer or explicitly mention frameworks like the "STAR method"."""
     
-    response = client.chat.completions.create(
+    response = client.beta.chat.completions.parse(
         model="gpt-4o",
         messages=[{"role": "user", "content": prompt}],
-        response_format={"type": "json_object"}
+        response_format=InterviewQuestion
     )
-    
-    data = json.loads(response.choices[0].message.content)
-    return data.get("question", "Could you walk me through your background?")
+    return response.choices[0].message.parsed.question
 
 def generate_dynamic_question(company, job_title, interview_type, resume_text, company_context, interview_log, current_q, total_q):
     log_text = ""
     for item in interview_log:
         log_text += f"Interviewer: {item['question']}\nCandidate: {item['answer']}\n\n"
         
-    prompt = f"""You are an expert technical interviewer for {company}.
+    if interview_type in ["Technical", "System Design"]:
+        probe_instruction = "If the answer lacks technical depth, generate a probing follow-up question directly related to their previous technical statement."
+    elif interview_type == "Behavioral":
+        probe_instruction = "If the answer lacks behavioral depth (missing specific actions, results, or interpersonal dynamics), generate a probing follow-up asking for those details."
+    else:
+        probe_instruction = "If the answer lacks leadership depth (missing strategic impact, team dynamics, or conflict resolution), generate a probing follow-up asking for those specific details."
+
+    prompt = f"""You are an expert {interview_type} interviewer for {company}.
     The candidate is applying for the {job_title} role.
-    
     Candidate Resume:
     {resume_text}
-    
     Company Context:
     {company_context}
-    
     Interview Transcript So Far:
     {log_text}
     
     You are currently generating question {current_q + 1} of {total_q}.
     
+    Task:
     Analyze the candidate's last answer. 
-    If the answer lacks technical depth, generate a probing follow-up question directly related to their previous statement. For example, if they mentioned building a RAG architecture using LangChain and Qdrant, ask them to explain their embedding strategy or vector retrieval metrics. If they mentioned implementing a Transformer, ask them to detail the self-attention mechanism.
+    {probe_instruction}
     If the answer was comprehensive, generate a completely new {interview_type} question.
     
-    Output the result strictly as a JSON object with a single key "question" containing the string."""
+    CRITICAL FORMATTING RULES:
+    - Output ONLY the exact text of the question to be spoken to the candidate.
+    - DO NOT include prefixes like "Interviewer:", "Question:", or "Candidate:".
+    - DO NOT include conversational filler or meta-commentary.
+    - DO NOT instruct the candidate on how to format their answer or explicitly mention frameworks like the "STAR method"."""
     
-    response = client.chat.completions.create(
+    response = client.beta.chat.completions.parse(
         model="gpt-4o",
         messages=[{"role": "user", "content": prompt}],
-        response_format={"type": "json_object"}
+        response_format=InterviewQuestion
     )
-    
-    data = json.loads(response.choices[0].message.content)
-    return data.get("question", "Let us move on to the next topic.")
+    return response.choices[0].message.parsed.question
 
 def text_to_speech(text):
     response = client.audio.speech.create(
@@ -183,33 +174,87 @@ def transcribe_audio(audio_bytes):
     )
     return transcript.text
 
-def evaluate_interview():
-    log_text = ""
-    for item in st.session_state.interview_log:
-        log_text += f"Q: {item['question']}\nA: {item['answer']}\n\n"
-        
-    prompt = f"""You are an expert technical evaluator.
-    Review the following interview transcript for a {st.session_state.job_title} position at {st.session_state.company}.
-    
-    Candidate Resume:
-    {st.session_state.resume_text}
-    
-    Interview Transcript:
-    {log_text}
-    
-    Provide a formal, detailed evaluation report. Assess technical accuracy, communication clarity, and alignment with the role. Provide actionable feedback for each answer."""
-    
-    print(prompt)
-
-    response = client.chat.completions.create(
+async def fetch_evaluation(prompt):
+    response = await aclient.chat.completions.create(
         model="gpt-4o",
         messages=[{"role": "user", "content": prompt}]
     )
     return response.choices[0].message.content
 
+async def run_consensus_pipeline():
+    log_text = ""
+    for item in st.session_state.interview_log:
+        log_text += f"Interviewer: {item['question']}\nCandidate: {item['answer']}\n\n"
+        
+    base_context = f"""
+    Job Title: {st.session_state.job_title}
+    Company: {st.session_state.company}
+    Company Context: {st.session_state.company_context}
+    Candidate Resume: {st.session_state.resume_text}
+    Interview Transcript:
+    {log_text}
+    """
+
+    prompts = {}
+    prompts["Communication Coach"] = f"""You are an Executive Communication Coach.
+    Analyze the interview transcript. Grade the candidate exclusively on clarity, conciseness, and narrative structure.
+    Determine if they effectively used the STAR method. Point out any rambling or unstructured thoughts.
+    {base_context}"""
+
+    if st.session_state.interview_type == "Technical":
+        prompts["Technical Architect"] = f"""You are a strict Technical Architect Evaluator.
+        Analyze the interview transcript. Grade the candidate exclusively on technical accuracy, logical soundness, and depth of technical knowledge.
+        Identify any hallucinations or incorrect technical claims.
+        {base_context}"""
+        prompts["Code Quality & Optimization Expert"] = f"""You are a Code Quality Evaluator.
+        Analyze the interview transcript. Grade the candidate exclusively on algorithmic efficiency, adherence to software engineering best practices, and performance optimization awareness.
+        {base_context}"""
+
+    elif st.session_state.interview_type == "Behavioral":
+        prompts["Culture Fit Agent"] = f"""You are a Culture Fit and Adaptability Evaluator.
+        Analyze the interview transcript. Grade the candidate exclusively on adaptability, problem-solving mindset, and alignment with the provided Company Context.
+        {base_context}"""
+        prompts["EQ & Conflict Resolution Specialist"] = f"""You are an Emotional Intelligence Specialist.
+        Analyze the interview transcript. Grade the candidate exclusively on empathy, stakeholder management, and their approach to resolving professional conflicts.
+        {base_context}"""
+
+    elif st.session_state.interview_type == "System Design":
+        prompts["Architecture & Scalability Specialist"] = f"""You are a System Architecture Evaluator.
+        Analyze the interview transcript. Grade the candidate exclusively on architecture scalability, fault tolerance, API design, and component decoupling.
+        {base_context}"""
+        prompts["Data Systems & Storage Expert"] = f"""You are a Data Systems Evaluator.
+        Analyze the interview transcript. Grade the candidate exclusively on database selection, schema design, caching strategies, and data pipeline efficiency.
+        {base_context}"""
+
+    elif st.session_state.interview_type == "Leadership":
+        prompts["Strategic Vision Evaluator"] = f"""You are a Strategic Leadership Evaluator.
+        Analyze the interview transcript. Grade the candidate exclusively on project execution, roadmap planning, and cross-functional goal alignment.
+        {base_context}"""
+        prompts["Mentorship & Team Dynamics Agent"] = f"""You are a Team Management Evaluator.
+        Analyze the interview transcript. Grade the candidate exclusively on team building, mentorship, performance management, and resource allocation.
+        {base_context}"""
+
+    tasks = [fetch_evaluation(p) for p in prompts.values()]
+    results = await asyncio.gather(*tasks)
+
+    reports_compiled = ""
+    for name, res in zip(prompts.keys(), results):
+        reports_compiled += f"{name} Report:\n{res}\n\n"
+
+    consensus_prompt = f"""You are the Lead Hiring Manager.
+    Synthesize the following independent agent evaluations into a final, cohesive report for the candidate.
+    Resolve any conflicting feedback. Provide a clear recommendation based on the consensus.
+    {reports_compiled}"""
+
+    response = await aclient.beta.chat.completions.parse(
+        model="gpt-4o",
+        messages=[{"role": "user", "content": consensus_prompt}],
+        response_format=InterviewEvaluation
+    )
+    return response.choices[0].message.parsed
+
 def render_setup_phase():
     st.subheader("Interview Configuration")
-    
     col1, col2 = st.columns(2)
     with col1:
         company = st.text_input("Target Company")
@@ -225,11 +270,12 @@ def render_setup_phase():
         if company and job_title and resume_file:
             st.session_state.company = company
             st.session_state.job_title = job_title
+            st.session_state.interview_type = interview_type
             st.session_state.resume_text = extract_text_from_pdf(resume_file)
             st.session_state.total_questions = num_questions
             
             with st.spinner("Extracting company context and generating initial question..."):
-                company_context = get_company_context(company)
+                company_context = get_company_context_tavily(company, job_title)
                 st.session_state.company_context = company_context
                 
                 initial_q = generate_initial_question(
@@ -268,7 +314,7 @@ def render_interview_phase():
             st.audio(audio_data, format="audio/mp3", autoplay=True)
             st.session_state.audio_played = True
             
-    st.write("Click the microphone to start recording. **Click it again to stop.**")
+    st.write("Click the microphone to start recording. Click it again to stop.")
     
     audio_bytes = audio_recorder(key=f"audio_recorder_{current_q_index}")
     
@@ -279,7 +325,7 @@ def render_interview_phase():
             
     if st.session_state.current_transcript:
         st.success("Response recorded.")
-        st.write(f"**Your Answer:** {st.session_state.current_transcript}")
+        st.write(f"Your Answer: {st.session_state.current_transcript}")
         
         if st.button("Submit Answer and Proceed", type="primary"):
             st.session_state.interview_log.append({
@@ -297,7 +343,7 @@ def render_interview_phase():
                     next_q = generate_dynamic_question(
                         st.session_state.company,
                         st.session_state.job_title,
-                        "Technical",
+                        st.session_state.interview_type,
                         st.session_state.resume_text,
                         st.session_state.company_context,
                         st.session_state.interview_log,
@@ -307,16 +353,34 @@ def render_interview_phase():
                     st.session_state.questions.append(next_q)
             else:
                 st.session_state.phase = "evaluation"
-                
             st.rerun()
 
 def render_evaluation_phase():
-    st.header("Interview Assessment Report")
-    with st.spinner("Analyzing responses and generating feedback..."):
-        report = evaluate_interview()
-        st.markdown(report)
+    st.header("Consensus Assessment Report")
+    with st.spinner("Multi-agent panel is analyzing your responses concurrently. Please wait..."):
+        report = asyncio.run(run_consensus_pipeline())
         
-    if st.button("Start New Interview"):
+        st.metric(label="Final Consensus Decision", value=report.hire_decision)
+        st.write(report.executive_summary)
+        
+        st.divider()
+        col1, col2 = st.columns(2)
+        with col1:
+            st.subheader("Strengths")
+            for strength in report.strengths:
+                st.markdown(f"- {strength}")
+        with col2:
+            st.subheader("Areas for Improvement")
+            for area in report.areas_for_improvement:
+                st.markdown(f"- {area}")
+                
+        st.divider()
+        st.subheader("Specialized Agent Feedback")
+        for feedback in report.agent_specific_feedback:
+            with st.expander(f"View {feedback.agent_name} Report"):
+                st.write(feedback.feedback)
+                
+    if st.button("Start New Interview", type="primary"):
         st.session_state.clear()
         st.rerun()
 
