@@ -2,6 +2,7 @@ import streamlit as st
 from openai import OpenAI, AsyncOpenAI
 import PyPDF2
 import io
+import json
 import os
 import asyncio
 from audio_recorder_streamlit import audio_recorder
@@ -23,7 +24,7 @@ class AgentFeedback(BaseModel):
     feedback: str
 
 class InterviewEvaluation(BaseModel):
-    hire_decision: str = Field(description="Strictly one of: Strong Hire, Hire, Leaning No Hire, No Hire")
+    hire_decision: str = Field(description="Strictly one of: Strong Hire, Hire, Leaning Hire, Leaning No Hire, No Hire")
     executive_summary: str
     strengths: List[str]
     areas_for_improvement: List[str]
@@ -116,7 +117,23 @@ def generate_initial_question(company, job_title, interview_type, specific_focus
     )
     return response.choices[0].message.parsed.question
 
-def generate_dynamic_question(company, job_title, interview_type, resume_text, company_context, interview_log, current_q, total_q):
+def search_technical_documentation(query: str) -> str:
+    tavily_client = TavilyClient(api_key=os.environ.get("TAVILY_API_KEY"))
+    try:
+        response = tavily_client.search(
+            query=f"official documentation {query}",
+            search_depth="advanced",
+            max_results=2,
+            include_raw_content=False
+        )
+        context = ""
+        for result in response.get("results", []):
+            context += f"Source: {result.get('url')}\nContent: {result.get('content')}\n\n"
+        return context if context else "No relevant documentation found."
+    except Exception:
+        return "Documentation search failed."
+
+def generate_dynamic_question(company, job_title, interview_type, resume_text, company_context, interview_log, current_q, total_q, status_container=None):
     log_text = ""
     for item in interview_log:
         log_text += f"Interviewer: {item['question']}\nCandidate: {item['answer']}\n\n"
@@ -124,38 +141,109 @@ def generate_dynamic_question(company, job_title, interview_type, resume_text, c
     if interview_type in ["Technical", "System Design"]:
         probe_instruction = "If the answer lacks technical depth, generate a probing follow-up question directly related to their previous technical statement."
     elif interview_type == "Behavioral":
-        probe_instruction = "If the answer lacks behavioral depth (missing specific actions, results, or interpersonal dynamics), generate a probing follow-up asking for those details."
+        probe_instruction = "If the answer lacks behavioral depth, generate a probing follow-up asking for those details."
     else:
-        probe_instruction = "If the answer lacks leadership depth (missing strategic impact, team dynamics, or conflict resolution), generate a probing follow-up asking for those specific details."
+        probe_instruction = "If the answer lacks leadership depth, generate a probing follow-up asking for those specific details."
 
-    prompt = f"""You are an expert {interview_type} interviewer for {company}.
+    system_prompt = f"""You are an expert {interview_type} interviewer for {company}.
     The candidate is applying for the {job_title} role.
     Candidate Resume:
     {resume_text}
     Company Context:
     {company_context}
-    Interview Transcript So Far:
-    {log_text}
-    
-    You are currently generating question {current_q + 1} of {total_q}.
     
     Task:
     Analyze the candidate's last answer. 
     {probe_instruction}
+    If the candidate mentions specific technologies, you must use the search_technical_documentation tool to verify their claims before formulating your question.
     If the answer was comprehensive, generate a completely new {interview_type} question.
     
     CRITICAL FORMATTING RULES:
     - Output ONLY the exact text of the question to be spoken to the candidate.
     - DO NOT include prefixes like "Interviewer:", "Question:", or "Candidate:".
     - DO NOT include conversational filler or meta-commentary.
-    - DO NOT instruct the candidate on how to format their answer or explicitly mention frameworks like the "STAR method"."""
-    
-    response = client.beta.chat.completions.parse(
+    - DO NOT instruct the candidate on how to format their answer."""
+
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": f"Interview Transcript So Far:\n{log_text}\n\nYou are currently generating question {current_q + 1} of {total_q}."}
+    ]
+
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "search_technical_documentation",
+                "description": "Searches official documentation to verify candidate claims about frameworks, APIs, or architectural limits.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "The specific technical concept to search."
+                        }
+                    },
+                    "required": ["query"]
+                }
+            }
+        }
+    ]
+
+    if status_container:
+        status_container.write("Evaluating transcript...")
+
+    response = client.chat.completions.create(
         model="gpt-4o",
-        messages=[{"role": "user", "content": prompt}],
-        response_format=InterviewQuestion
+        messages=messages,
+        tools=tools,
+        tool_choice="auto"
     )
-    return response.choices[0].message.parsed.question
+
+    response_message = response.choices[0].message
+
+    if response_message.tool_calls:
+        messages.append(response_message)
+        
+        for tool_call in response_message.tool_calls:
+            if tool_call.function.name == "search_technical_documentation":
+                function_args = json.loads(tool_call.function.arguments)
+                query = function_args.get("query")
+                
+                if status_container:
+                    status_container.write(f"Executing search_technical_documentation tool...")
+                    status_container.write(f"Querying: {query}")
+                
+                tool_result = search_technical_documentation(query=query)
+                
+                if status_container:
+                    status_container.write("Ingesting retrieved documentation...")
+                
+                messages.append({
+                    "tool_call_id": tool_call.id,
+                    "role": "tool",
+                    "name": "search_technical_documentation",
+                    "content": tool_result
+                })
+
+        if status_container:
+            status_container.write("Formulating fact-checked follow-up question...")
+
+        final_response = client.beta.chat.completions.parse(
+            model="gpt-4o",
+            messages=messages,
+            response_format=InterviewQuestion
+        )
+        return final_response.choices[0].message.parsed.question
+    else:
+        if status_container:
+            status_container.write("Formulating standard question...")
+
+        final_response = client.beta.chat.completions.parse(
+            model="gpt-4o",
+            messages=messages,
+            response_format=InterviewQuestion
+        )
+        return final_response.choices[0].message.parsed.question
 
 def text_to_speech(text):
     response = client.audio.speech.create(
@@ -316,7 +404,7 @@ def render_interview_phase():
             
     st.write("Click the microphone to start recording. Click it again to stop.")
     
-    audio_bytes = audio_recorder(key=f"audio_recorder_{current_q_index}")
+    audio_bytes = audio_recorder(key=f"audio_recorder_{current_q_index}", pause_threshold=30.0)
     
     if audio_bytes and audio_bytes != st.session_state.last_audio:
         st.session_state.last_audio = audio_bytes
@@ -339,7 +427,7 @@ def render_interview_phase():
             st.session_state.current_transcript = None
             
             if st.session_state.current_index < total_q:
-                with st.spinner("Analyzing response and generating next question..."):
+                with st.status("Agent processing routing decision...", expanded=True) as status:
                     next_q = generate_dynamic_question(
                         st.session_state.company,
                         st.session_state.job_title,
@@ -348,9 +436,11 @@ def render_interview_phase():
                         st.session_state.company_context,
                         st.session_state.interview_log,
                         st.session_state.current_index,
-                        total_q
+                        total_q,
+                        status_container=status
                     )
                     st.session_state.questions.append(next_q)
+                    status.update(label="Next question ready.", state="complete", expanded=False)
             else:
                 st.session_state.phase = "evaluation"
             st.rerun()
