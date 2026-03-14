@@ -1,10 +1,5 @@
 import io
-import os
-from dotenv import load_dotenv
-from openai import OpenAI
-load_dotenv("keys.env")
-
-client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
+from core.client import client
 
 def text_to_speech(text):
     response = client.audio.speech.create(

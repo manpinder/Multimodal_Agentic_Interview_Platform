@@ -1,11 +1,6 @@
-import os
-from tavily import TavilyClient
-from dotenv import load_dotenv
-
-load_dotenv("keys.env")
+from core.client import tavily_client
 
 def get_company_context_tavily(company_name: str, job_title: str) -> str:
-    tavily_client = TavilyClient(api_key=os.environ.get("TAVILY_API_KEY"))
     query = f'"{company_name}" AND ("tech stack" OR "engineering culture" OR "interview process" OR "recent news")'
     
     try:
@@ -33,7 +28,6 @@ def get_company_context_tavily(company_name: str, job_title: str) -> str:
 
 
 def search_technical_documentation(query: str) -> str:
-    tavily_client = TavilyClient(api_key=os.environ.get("TAVILY_API_KEY"))
     try:
         response = tavily_client.search(
             query=f"official documentation {query}",

@@ -1,13 +1,8 @@
 import json
-import os
-from dotenv import load_dotenv
-from openai import OpenAI
+from core.client import client
 from schema.model import InterviewQuestion
 from tools.web_search import search_technical_documentation
 
-load_dotenv("keys.env")
-
-client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
 
 def generate_initial_question(company, job_title, interview_type, specific_focus, resume_text, company_context):
     focus_instruction = f"Focus the question specifically on: {specific_focus}." if specific_focus else ""

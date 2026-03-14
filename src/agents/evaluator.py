@@ -1,12 +1,7 @@
-import os
 import asyncio
-from dotenv import load_dotenv
-from openai import AsyncOpenAI
+from core.client import aclient
 from schema.model import InterviewEvaluation
 
-load_dotenv("keys.env")
-
-aclient = AsyncOpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
 
 async def fetch_evaluation(prompt):
     response = await aclient.chat.completions.create(
