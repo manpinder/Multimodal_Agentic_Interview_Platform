@@ -1,6 +1,6 @@
 import json
 from core.client import client
-from schema.model import InterviewQuestion
+from model.schema import InterviewQuestion
 from tools.web_search import search_technical_documentation
 
 

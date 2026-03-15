@@ -1,6 +1,6 @@
 import asyncio
 from core.client import aclient
-from schema.model import InterviewEvaluation
+from model.schema import InterviewEvaluation
 
 
 async def fetch_evaluation(prompt):
