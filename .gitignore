@@ -1,3 +1,5 @@
-keys.env
+.env
 .vscode
 __pycache__
+interview_session.db
+.DS_Store

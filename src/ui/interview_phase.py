@@ -1,7 +1,7 @@
 import streamlit as st
-from audio_recorder_streamlit import audio_recorder
+from agents.question_generator import generate_dynamic_question_agno
 from utils.audio_handler import text_to_speech, transcribe_audio
-from agents.question_generator import generate_dynamic_question
+from audio_recorder_streamlit import audio_recorder
 
 def render_interview_phase():
     current_q_index = st.session_state.current_index
@@ -16,7 +16,6 @@ def render_interview_phase():
             st.rerun()
             
     st.subheader(f"Question {current_q_index + 1} of {total_q}")
-    
     current_question = st.session_state.questions[current_q_index]
     st.write(current_question)
     
@@ -27,8 +26,7 @@ def render_interview_phase():
             st.session_state.audio_played = True
             
     st.write("Click the microphone to start recording. Click it again to stop.")
-    
-    audio_bytes = audio_recorder(key=f"audio_recorder_{current_q_index}", pause_threshold=30.0)
+    audio_bytes = audio_recorder(key=f"audio_recorder_{current_q_index}", pause_threshold=20.0)
     
     if audio_bytes and audio_bytes != st.session_state.last_audio:
         st.session_state.last_audio = audio_bytes
@@ -48,23 +46,22 @@ def render_interview_phase():
             st.session_state.current_index += 1
             st.session_state.audio_played = False
             st.session_state.last_audio = None
-            st.session_state.current_transcript = None
             
             if st.session_state.current_index < total_q:
                 with st.status("Agent processing routing decision...", expanded=True) as status:
-                    next_q = generate_dynamic_question(
+                    next_q = generate_dynamic_question_agno(
                         st.session_state.company,
                         st.session_state.job_title,
                         st.session_state.interview_type,
+                        st.session_state.job_responsibilities,
                         st.session_state.resume_text,
                         st.session_state.company_context,
-                        st.session_state.interview_log,
-                        st.session_state.current_index,
-                        total_q,
-                        status_container=status
+                        st.session_state.current_transcript
                     )
                     st.session_state.questions.append(next_q)
+                    st.session_state.current_transcript = None
                     status.update(label="Next question ready.", state="complete", expanded=False)
             else:
                 st.session_state.phase = "evaluation"
+                st.session_state.current_transcript = None
             st.rerun()

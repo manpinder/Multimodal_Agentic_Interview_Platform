@@ -1,9 +1,11 @@
-from core.client import tavily_client
+from tavily import TavilyClient
+from core.api_key import tavily_api
 
-def get_company_context_tavily(company_name: str, job_title: str) -> str:
-    query = f'"{company_name}" AND ("tech stack" OR "engineering culture" OR "interview process" OR "recent news")'
+def get_company_context_tavily(company_name: str) -> str:
+    query = f'"{company_name}" AND ("tech stack" OR "engineering culture" OR "interview process" OR "recent news" OR "hiring process" OR "ongoing projects")'
     
-    try:
+    try:    
+        tavily_client = TavilyClient(api_key=tavily_api)
         response = tavily_client.search(
             query=query,
             search_depth="advanced",
@@ -25,19 +27,3 @@ def get_company_context_tavily(company_name: str, job_title: str) -> str:
         
     except Exception:
         return "No recent context found."
-
-
-def search_technical_documentation(query: str) -> str:
-    try:
-        response = tavily_client.search(
-            query=f"official documentation {query}",
-            search_depth="advanced",
-            max_results=2,
-            include_raw_content=False
-        )
-        context = ""
-        for result in response.get("results", []):
-            context += f"Source: {result.get('url')}\nContent: {result.get('content')}\n\n"
-        return context if context else "No relevant documentation found."
-    except Exception:
-        return "Documentation search failed."

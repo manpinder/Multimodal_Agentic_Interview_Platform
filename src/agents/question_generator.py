@@ -1,142 +1,78 @@
-import json
-from core.client import client
-from model.schema import InterviewQuestion
-from tools.web_search import search_technical_documentation
+from agno.agent import Agent
+from agno.models.openai import OpenAIChat
+from agno.tools.tavily import TavilyTools
+from models.schemas import InterviewQuestion
+from agno.db.sqlite import SqliteDb
+from core.api_key import tavily_api, openai_api
 
+interviewer_agent = Agent(
+    model=OpenAIChat(id="gpt-4o", api_key=openai_api),
+    tools=[TavilyTools(api_key=tavily_api)],
+    output_schema=InterviewQuestion,
+    db=SqliteDb(db_file="interview_session.db"),
+    add_history_to_context=True,
+    num_history_runs=3,
+)
 
-def generate_initial_question(company, job_title, interview_type, specific_focus, resume_text, company_context):
-    focus_instruction = f"Focus the question specifically on: {specific_focus}." if specific_focus else ""
-    
-    prompt = f"""You are an expert {interview_type} interviewer for {company}.
-    The candidate is applying for the {job_title} role.
-    Candidate Resume:
-    {resume_text}
-    Recent Company Context:
-    {company_context}
-    
-    Generate the first {interview_type} interview question. Integrate the company context where applicable.
-    {focus_instruction}
-    
-    CRITICAL FORMATTING RULES:
-    - Output ONLY the exact text of the question to be spoken to the candidate.
-    - DO NOT include prefixes like "Interviewer:", "Question 1:", or conversational filler.
-    - DO NOT instruct the candidate on how to format their answer or explicitly mention frameworks like the "STAR method"."""
-    
-    response = client.beta.chat.completions.parse(
-        model="gpt-4o",
-        messages=[{"role": "user", "content": prompt}],
-        response_format=InterviewQuestion
-    )
-    return response.choices[0].message.parsed.question
-
-def generate_dynamic_question(company, job_title, interview_type, resume_text, company_context, interview_log, current_q, total_q, status_container=None):
-    log_text = ""
-    for item in interview_log:
-        log_text += f"Interviewer: {item['question']}\nCandidate: {item['answer']}\n\n"
-        
-    if interview_type in ["Technical", "System Design"]:
-        probe_instruction = "If the answer lacks technical depth, generate a probing follow-up question directly related to their previous technical statement."
-    elif interview_type == "Behavioral":
-        probe_instruction = "If the answer lacks behavioral depth, generate a probing follow-up asking for those details."
+def get_interview_directives(interview_type):
+    if "Technical" in interview_type:
+        return "DIRECTIVE: You are a strict, elite Technical Lead. Ask highly complex, deep-dive technical questions. Focus on architecture, algorithmic complexity, framework internals, and edge cases. Challenge the candidate's technical decisions. Do NOT ask generic introductory questions."
+    elif "Behavioral" in interview_type:
+        return "DIRECTIVE: You are a rigorous HR Manager. Probe deeply into behavioral psychology using the STAR method. Ask about past failures, difficult team dynamics, and conflict resolution constraints."
     else:
-        probe_instruction = "If the answer lacks leadership depth, generate a probing follow-up asking for those specific details."
+        return f"DIRECTIVE: Ask highly specific, advanced questions tailored strictly to a {interview_type} interview."
 
-    system_prompt = f"""You are an expert {interview_type} interviewer for {company}.
-    The candidate is applying for the {job_title} role.
+def generate_initial_question_agno(company, job_title, interview_type, job_responsibilities, specific_focus, resume_text, company_context):
+    directive = get_interview_directives(interview_type)
+    focus = f"Focus specifically on: {specific_focus}." if specific_focus else "Start with a challenging, domain-specific question based on their resume."
+    interviewer_agent.system_prompt = f"You are an expert {interview_type} interviewer for {company} hiring a {job_title}."
+ 
+    prompt = f"""
+    {directive}
+    
+    Job Responsibilities:
+    {job_responsibilities}
+
     Candidate Resume:
     {resume_text}
+    
     Company Context:
     {company_context}
     
-    Task:
-    Analyze the candidate's last answer. 
-    {probe_instruction}
-    If the candidate mentions specific technologies, you must use the search_technical_documentation tool to verify their claims before formulating your question.
-    If the answer was comprehensive, generate a completely new {interview_type} question.
+    {focus}
+    Generate the VERY FIRST interview question. Make it highly specific to their resume and the role. 
+    Output ONLY the exact text of the question.
+    """
     
-    CRITICAL FORMATTING RULES:
-    - Output ONLY the exact text of the question to be spoken to the candidate.
-    - DO NOT include prefixes like "Interviewer:", "Question:", or "Candidate:".
-    - DO NOT include conversational filler or meta-commentary.
-    - DO NOT instruct the candidate on how to format their answer."""
+    response = interviewer_agent.run(prompt, session_id="current_interview")
+    return response.content.question
 
-    messages = [
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": f"Interview Transcript So Far:\n{log_text}\n\nYou are currently generating question {current_q + 1} of {total_q}."}
-    ]
+def generate_dynamic_question_agno(company, job_title, interview_type, job_responsibilities, resume_text, company_context, candidate_answer):
+    directive = get_interview_directives(interview_type)
+    interviewer_agent.system_prompt = f"You are an expert {interview_type} interviewer for {company} hiring a {job_title}."
+    
+    prompt = f"""
+    {directive}
+    
+    Job Responsibilities:
+    {job_responsibilities}
 
-    tools = [
-        {
-            "type": "function",
-            "function": {
-                "name": "search_technical_documentation",
-                "description": "Searches official documentation to verify candidate claims about frameworks, APIs, or architectural limits.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "The specific technical concept to search."
-                        }
-                    },
-                    "required": ["query"]
-                }
-            }
-        }
-    ]
-
-    if status_container:
-        status_container.write("Evaluating transcript...")
-
-    response = client.chat.completions.create(
-        model="gpt-4o",
-        messages=messages,
-        tools=tools,
-        tool_choice="auto"
-    )
-
-    response_message = response.choices[0].message
-
-    if response_message.tool_calls:
-        messages.append(response_message)
-        
-        for tool_call in response_message.tool_calls:
-            if tool_call.function.name == "search_technical_documentation":
-                function_args = json.loads(tool_call.function.arguments)
-                query = function_args.get("query")
-                
-                if status_container:
-                    status_container.write(f"Executing search_technical_documentation tool...")
-                    status_container.write(f"Querying: {query}")
-                
-                tool_result = search_technical_documentation(query=query)
-                
-                if status_container:
-                    status_container.write("Ingesting retrieved documentation...")
-                
-                messages.append({
-                    "tool_call_id": tool_call.id,
-                    "role": "tool",
-                    "name": "search_technical_documentation",
-                    "content": tool_result
-                })
-
-        if status_container:
-            status_container.write("Formulating fact-checked follow-up question...")
-
-        final_response = client.beta.chat.completions.parse(
-            model="gpt-4o",
-            messages=messages,
-            response_format=InterviewQuestion
-        )
-        return final_response.choices[0].message.parsed.question
-    else:
-        if status_container:
-            status_container.write("Formulating standard question...")
-
-        final_response = client.beta.chat.completions.parse(
-            model="gpt-4o",
-            messages=messages,
-            response_format=InterviewQuestion
-        )
-        return final_response.choices[0].message.parsed.question
+    Candidate Resume:
+    {resume_text}
+    
+    Company Context:
+    {company_context}
+    
+    Analyze the candidate's last answer using this exact sequence:
+    1. Identify: Did the candidate name any specific software, language, framework, or methodology?
+    2. Verify: If YES, you MUST execute the Tavily tool to fact-check their claim or find advanced edge-cases about that technology.
+    3. Generate: Based on the verification, generate a highly specific probing follow-up question or if the answer was satisfactory, move to a different topic.
+    
+    Candidate's Answer:
+    "{candidate_answer}"
+    
+    Output ONLY the exact text of the next question.
+    """
+    
+    response = interviewer_agent.run(prompt, session_id="current_interview")
+    return response.content.question

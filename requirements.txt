@@ -1,7 +1,10 @@
 streamlit
+agno
 openai
 audio-recorder-streamlit
 PyPDF2
 python-dotenv
 watchdog
-tavily
+tavily-python
+sqlalchemy
+fpdf2
