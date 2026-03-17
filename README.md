@@ -15,8 +15,16 @@ True agentic systems require dynamic adaptability rather than hardcoded executio
 
 ## ✨ Features
 
+**🧑‍💻 User Experience**
+
+* **Tailor Your Preparation:** Upload your PDF resume and define your exact target role, company, and interview type (Technical, Behavioral, etc.).
+* **Simulate Real Interview Pressure:** Engage in a live, multimodal (voice and text) conversation where the AI actively listens, fact-checks your claims, and pushes back on shallow answers.
+* **Receive Unbiased, Multi-Perspective Feedback:** Conclude the interview and be evaluated by a concurrent panel of specialized AI agents (e.g., Technical Architect, Communication Coach) rather than a single LLM prompt.
+* **Real World Evaluation Criteria:** The system strictly enforces an 70/30 evaluation split, prioritizing your actual interview answers over your stated resume experience.
+* **Take Actionable Insights Offline:** Download a well formatted, comprehensive PDF report of your consensus evaluation.
+
 **🧠 Core Agentic Architecture**
-* **Agno v2:** Utilizes Agno's state-of-the-art framework for stateless agent definitions backed by local `SqliteDb` persistent memory.
+* **Agno:** Utilizes Agno's state-of-the-art framework for stateless agent definitions backed by local `SqliteDb` persistent memory.
 * **Strict ReAct Execution Loop:** Enforces step-by-step reasoning (Identify -> Verify -> Generate) to ensure dynamic, context-aware follow-ups and reliable tool execution.
 * **Live Fact-Checking:** Autonomous tool execution via Tavily API to verify technical claims against official documentation in real-time.
 * **Dynamic Directives:** Turn-by-turn persona injection to maintain rigorous interview standards and prevent the LLM from defaulting to generic HR questions.
@@ -51,34 +59,34 @@ To verify the system's agentic capabilities, the architecture evolved from a sta
 ## 📁 Repository Structure
 
 ```text
-├── src/                                   # Main source code
-│   ├── models/                            # Data contracts
+├── src/                               # Main source code
+│   ├── models/                        # Data contracts
 │   │   ├── __init__.py
-│   │   └── schemas.py                     # Pydantic models for structured JSON outputs
-│   ├── agents/                            # Agno AI agents
+│   │   └── schemas.py                 # Pydantic models for structured JSON outputs
+│   ├── agents/                        # Agno AI agents
 │   │   ├── __init__.py
-│   │   ├── question_generator.py          # ReAct agent with SQLite memory for dynamic questions
-│   │   └── evaluator.py                   # Multi-agent consensus evaluation pipeline
-│   ├── tools/                             # External integrations
+│   │   ├── question_generator.py      # ReAct agent with SQLite memory for dynamic questions
+│   │   └── evaluator.py               # Multi-agent consensus evaluation pipeline
+│   ├── tools/                         # External integrations
 │   │   ├── __init__.py
-│   │   └── web_search.py                  # Tavily tool for fact-checking
-│   ├── utils/                             # Helper functions
+│   │   └── web_search.py              # Tavily tool for fact-checking
+│   ├── utils/                         # Helper functions
 │   │   ├── __init__.py
-│   │   ├── document_parser.py             # Resume extraction via PyPDF2
-│   │   └── audio_handler.py               # OpenAI STT/TTS audio processing pipelines
-│   ├── core/                              # Core configurations
+│   │   ├── document_parser.py         # Resume extraction via PyPDF2
+│   │   └── audio_handler.py           # OpenAI STT/TTS audio processing pipelines
+│   ├── core/                          # Core configurations
 │   │   ├── __init__.py
-│   │   └── api_key.py                     # Environment variable management
-│   ├── ui/                                # Streamlit frontend
+│   │   └── api_key.py                 # Environment variable management
+│   ├── ui/                            # Streamlit frontend
 │   │    ├── __init__.py
-│   │    ├── initialize_phase.py           # Session state initialization
-│   │    ├── setup_phase.py                # Initial UI interview configuration form 
-│   │    ├── interview_phase.py            # Active multimodal chat interface
-│   │    └── evaluation_phase.py           # Consensus report rendering and PDF export
-│   └── main.py                            # Primary Streamlit entry point
-├── .gitignore                             # Ignored files
-├── requirements.txt                       # Python dependencies
-└── README.md                              # Project documentation
+│   │    ├── initialize_phase.py       # Session state initialization
+│   │    ├── setup_phase.py            # Initial UI interview configuration form 
+│   │    ├── interview_phase.py        # Active multimodal chat interface
+│   │    └── evaluation_phase.py       # Consensus report rendering and PDF export
+│   └── main.py                        # Primary Streamlit entry point
+├── .gitignore                         # Ignored files
+├── requirements.txt                   # Python dependencies
+└── README.md                          # Project documentation
 ```
 
 ## 🚀 Getting Started
@@ -108,13 +116,13 @@ streamlit run src/main.py
 ```
 
 ## 📖 Learnings
-* Mitigating Prompt Dilution: Discovered that background system prompts lose effectiveness as conversational memory grows. Solved by actively injecting strict directives directly into the user-message turn.
+* **Mitigating Prompt Dilution:** Discovered that background system prompts lose effectiveness as conversational memory grows. Solved by actively injecting strict directives directly into the user-message turn.
 
-* Enforcing ReAct Tool Usage: Learned that merely providing a tool to an LLM does not guarantee its use. Implementing a forced "Identify -> Verify -> Generate" reasoning prompt drastically increased tool execution reliability.
+* **Enforcing ReAct Tool Usage:** Learned that merely providing a tool to an LLM does not guarantee its use. Implementing a forced "Identify -> Verify -> Generate" reasoning prompt drastically increased tool execution reliability.
 
-* State Management in Streamlit: Mastered decoupling expensive LLM execution from UI rendering by heavily leveraging st.session_state to cache multi-agent evaluations and binary PDF data streams.
+* **State Management in Streamlit:** Mastered decoupling expensive LLM execution from UI rendering by heavily leveraging st.session_state to cache multi-agent evaluations and binary PDF data streams.
 
-* PDF Generation Edge Cases: Overcame complex line-breaking and text-alignment math bugs within the fpdf2 library by sanitizing unpredictable LLM unicode output and utilizing absolute Effective Page Width (epw) calculations.
+* **PDF Generation Edge Cases:** Overcame complex line-breaking and text-alignment math bugs within the fpdf2 library by sanitizing unpredictable LLM unicode output and utilizing absolute Effective Page Width (epw) calculations.
 
 ## 🧩 Possible Extensions
 * Integration of WebSockets and FastAPI for full-duplex, interruptible audio streaming.
