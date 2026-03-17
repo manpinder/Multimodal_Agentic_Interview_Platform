@@ -3,3 +3,4 @@
 __pycache__
 interview_session.db
 .DS_Store
+.devcontainer
